@@ -374,14 +374,28 @@ class 同批联核交付测试(unittest.TestCase):
         from 原件核对 import 归档
 
         def 工作簿(名, 行):
+            from datetime import datetime
+            import re
             w = Workbook()
+            w.properties.created = datetime(1980, 1, 1)
+            w.properties.modified = datetime(1980, 1, 1)
             s = w.active
             for 行值 in 行:
                 s.append(行值)
             b = BytesIO()
             w.save(b)
             w.close()
-            return str(归档(目录, 名, b.getvalue()))
+            b.seek(0)
+            稳定 = BytesIO()
+            with ZipFile(b) as 源, ZipFile(稳定, 'w') as 目标:
+                for 信息 in 源.infolist():
+                    信息.date_time = (1980, 1, 1, 0, 0, 0)
+                    数据 = 源.read(信息.filename)
+                    if 信息.filename == 'docProps/core.xml':
+                        数据 = re.sub(br'(<dcterms:modified[^>]*>)[^<]*(</dcterms:modified>)',
+                                    br'\g<1>1980-01-01T00:00:00Z\g<2>', 数据)
+                    目标.writestr(信息, 数据)
+            return str(归档(目录, 名, 稳定.getvalue()))
 
         头 = '年 年 核算账簿名称 凭证类别 凭证号 分录号 摘要 科目编码 币种 借方 借方 贷方 贷方'.split()
         列 = '月 日 核算账簿名称 凭证类别 凭证号 分录号 摘要 科目编码 币种 原币 本币 原币 本币'.split()
