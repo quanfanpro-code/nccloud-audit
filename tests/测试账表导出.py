@@ -1,0 +1,275 @@
+import unittest
+import sys
+from pathlib import Path
+from io import BytesIO
+from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+
+
+class 范围测试(unittest.TestCase):
+    def test_账簿必须唯一(self):
+        from 账表导出 import 匹配账簿
+        self.assertEqual(匹配账簿('甲', [('01','甲公司')]), '01')
+        with self.assertRaises(ValueError):
+            匹配账簿('甲公司', [('01','甲公司'),('02','甲公司')])
+
+    def test_期间顺序(self):
+        from 账表导出 import 期间范围
+        self.assertEqual(期间范围('2025-12至2026-01'), ('2025-12','2026-01'))
+        with self.assertRaises(ValueError):
+            期间范围('2026-02至2026-01')
+
+    def test_旧期间停止(self):
+        from 账表导出 import 复核范围
+        with self.assertRaises(ValueError):
+            复核范围(('甲','2026-01','2026-01'), ['甲','2026-01','2026-02'])
+
+
+class 原件测试(unittest.TestCase):
+    def test_下载完成才可交付(self):
+        from 原件核对 import 可收取
+        for 本轮, 来源, 完成 in [(1,1,0),(0,1,1),(1,0,1),(1,1,1)]:
+            self.assertEqual(可收取(本轮新增=本轮,来源相符=来源,已完成=完成), bool(本轮*来源*完成))
+
+    def test_损坏和危险成员(self):
+        from 原件核对 import 读取原件
+        with self.assertRaises(ValueError):
+            读取原件('原件.zip', b'bad')
+        for 名单 in [('../a.xls',),('a.xls','A.xls'),('a.xls','b.txt'),('a.xls',)]:
+            包 = BytesIO()
+            with ZipFile(包,'w') as z:
+                for 名 in 名单:
+                    z.writestr(名,b'xls')
+            with self.assertRaises(ValueError):
+                读取原件('原件.zip', 包.getvalue(), 2)
+
+    def test_凭证表去重及期间(self):
+        from 原件核对 import 凭证表
+        头 = ('主体账簿','制单日期','凭证类别','凭证号','借方合计','贷方合计')
+        行 = ('甲','2025-11-01','记账凭证','0001','1,000','1000')
+        范围 = ('甲','2025-11','2025-11')
+        self.assertEqual(len(凭证表([[头,行,头]],范围,1)),1)
+        for 数据 in [[头,行,行],[头,('乙',*行[1:])],[头,('甲','2025-10-01',*行[2:])],[头,行[:-1]+('5',)]]:
+            with self.assertRaises(ValueError):
+                凭证表([数据],范围,1)
+
+    def test_异站及旧下载(self):
+        from 账表导出 import 下载归属
+        数据 = dict(downloaded=True,state='complete',id=8,url='https://site/a',filename=r'C:\Downloads\a.zip')
+        self.assertTrue(下载归属(数据,'https://site/home',{7}))
+        self.assertFalse(下载归属(数据,'https://site/home',{8}))
+        self.assertFalse(下载归属(数据,'https://other/home',set()))
+
+
+class 序时账测试(unittest.TestCase):
+    def test_凭证与分录分别计数(self):
+        from 原件核对 import 核对序时账
+        行=[('记-01','1','1002','6','0'),('记-01','2','6001','0','6')]
+        对照={'记-01':('6','6')}
+        self.assertEqual(核对序时账(行,对照),(1,2))
+        for 错 in [行+行[:1],行[:1],行+[('记-01','3','','0','0')]]:
+            with self.assertRaises(ValueError):
+                核对序时账(错,对照)
+        with self.assertRaises(ValueError):
+            核对序时账(行,对照,4)
+
+    def test_拒绝凭证汇总及缺列(self):
+        from 原件核对 import 序时表
+        for 头 in [('主体账簿','凭证号','借方合计'),('月','日','凭证号','分录号')]:
+            with self.assertRaises(ValueError):
+                序时表([[头]],('甲','2026-11','2026-11'))
+
+    def test_跨期日期(self):
+        from 原件核对 import 序时表
+        头='年 年 核算账簿名称 凭证号 分录号 摘要 科目编码 币种 借方 借方 贷方 贷方'.split()
+        列='月 日 核算账簿名称 凭证号 分录号 摘要 科目编码 币种 原币 本币 原币 本币'.split()
+        行='12 1 甲 记-01 1 收款 1002 人民币 1 1 0 0'.split()
+        with self.assertRaisesRegex(ValueError,'日期'):
+            序时表([[头,列,行]],('甲','2026-11','2026-11'))
+
+
+class 余额表测试(unittest.TestCase):
+    def test_贷方余额与反向发生(self):
+        from 原件核对 import 余额相符
+        self.assertTrue(余额相符('-12','5','1','-8'))
+        self.assertFalse(余额相符('-12','5','1','8'))
+
+    def test_父子不重复相加(self):
+        from 原件核对 import 余额表
+        头='科目编码 科目名称 核算账簿名称 期初借方 期初贷方 本期借方 本期贷方 期末借方 期末贷方'.split()
+        a=['1001','现金','甲',0,0,5,0,5,0]
+        b=['100101','现金下级','甲',0,0,5,0,5,0]
+        c=['2001','应付','甲',0,0,0,5,0,5]
+        t=['总计','','',0,0,5,5,5,5]
+        self.assertEqual(余额表([[头,a,b,c,t]],'甲')[1:],(5,5))
+        with self.assertRaises(ValueError):
+            余额表([[头,a,b,c,t[:5]+[10,5,10,5]]],'甲')
+
+    def test_方向式两列与净额(self):
+        from 原件核对 import 余额表
+        头='科目编码 科目名称 方向 期初余额 本期借方 本期贷方 借方累计 贷方累计 方向 期末余额'.split()
+        行=[头,['1001','甲','借',5,1,3,1,3,'借',3],['2001','乙','贷',5,3,1,3,1,'贷',3],
+           ['总计','','平','',4,4,4,4,'平','']]
+        self.assertEqual(余额表([行],'甲',单账簿已核实=True),(2,4,4))
+        with self.assertRaises(ValueError):
+            余额表([行],'甲')
+        行[1][-2]='贷'
+        with self.assertRaises(ValueError):
+            余额表([行],'甲',单账簿已核实=True)
+
+    def test_币种期间和空白(self):
+        from 原件核对 import 余额范围
+        for 值 in [[],['01甲','2025-10--2025-11','所有币种','组织本币'],['01甲','2025-11--2025-11','美元','组织本币']]:
+            with self.assertRaises(ValueError):
+                余额范围(值,'01',('甲','2025-11','2025-11'))
+
+
+class 口径测试(unittest.TestCase):
+    def test_指定辅助维度不能丢失(self):
+        from 原件核对 import 核对口径
+        for 实际,正确 in [({'维度':'项目'},True),({'维度':'客商'},False),({},False)]:
+            self.assertEqual(核对口径({'维度':'项目'},实际),正确)
+
+    def test_报表与资产范围(self):
+        from 账表导出 import 专项条件
+        for 表,少项 in [('现金流量明细查询','明细或汇总'),('合并报表数据查询','合并方案'),
+                      ('卡片台账','资产状态'),('辅助明细账','维度'),('报表数据查询','报表任务')]:
+            with self.assertRaisesRegex(ValueError,少项):
+                专项条件(表,{},{})
+
+    def test_报表混淆(self):
+        from 原件核对 import 核对口径
+        self.assertFalse(核对口径({'表名':'个别利润表'},{'表名':'合并利润表'}))
+        self.assertFalse(核对口径({'明细或汇总':'明细'},{'明细或汇总':'汇总'}))
+
+    def test_专项行数和金额(self):
+        from 原件核对 import 专项核验
+        行=[['项目','本期金额'],['甲',15],['乙',-3],['合计',12]]
+        self.assertEqual(专项核验([行],['项目','本期金额'],2,{'本期金额':'12'}),2)
+        for 数,金额 in [(1,12),(2,15)]:
+            with self.assertRaises(ValueError):
+                专项核验([行],['项目','本期金额'],数,{'本期金额':金额})
+
+
+class 交付测试(unittest.TestCase):
+    def test_不能把未取得当成无数据(self):
+        from 账表导出 import 逐项结果
+        self.assertEqual(逐项结果(False,False,False),'未取得')
+        self.assertEqual(逐项结果(False,False,True),'系统明确无数据')
+        self.assertEqual(逐项结果(True,False,False),'已取得待核')
+        self.assertEqual(逐项结果(True,True,False),'已取得且核对通过')
+
+    def test_局部失败和登录失效(self):
+        from 账表导出 import 串行
+        def 处理(表):
+            if 表=='甲':
+                raise ValueError('无权限')
+            if 表=='丙':
+                raise PermissionError('登录失效')
+            return {'状态':'已取得且核对通过','文件':['已保存']}
+        结果=串行(['甲','乙','丙','丁'],处理)
+        self.assertEqual([r['状态'] for r in 结果],['未取得','已取得且核对通过','未取得','未执行'])
+        self.assertEqual(结果[1]['文件'],['已保存'])
+
+    def test_只释放任务页(self):
+        from 账表导出 import 任务页
+        p=任务页('https://site/nccloud/resources/workbench/public/common/main/index.html#/','测试')
+        self.assertIsNone(p.关闭())
+        self.assertTrue(p.命令[p.命令.index('--session')+1].startswith('nc-'))
+
+    def test_同名原件不覆盖(self):
+        from 原件核对 import 归档
+        import os
+        目录=Path(os.environ.get('NC_TEST_DIR',os.environ['TEMP']))/'NC原件保护测试'
+        a=归档(目录,'样例.bin',b'old')
+        self.assertEqual(a,归档(目录,'样例.bin',b'old'))
+        b=归档(目录,'样例.bin',b'new')
+        self.assertNotEqual(a,b)
+        self.assertEqual(a.read_bytes(),b'old')
+        self.assertEqual(b.read_bytes(),b'new')
+
+    def test_只收原件(self):
+        from 账表导出 import 文件核验
+        with self.assertRaises(ValueError):
+            文件核验('序时账',[[['凭证号','借方合计']]],('甲','2026-11','2026-11'),{})
+
+
+class 联核测试(unittest.TestCase):
+    def test_总额相同也核对每个科目(self):
+        from 原件核对 import 科目联核
+        行=[(('2026-11','记-01'),'1','1001',5,0),(('2026-11','记-01'),'2','2001',0,5)]
+        余额=[['科目编码','本期借方','本期贷方'],['1001',5,0],['2001',0,5],['总计',5,5]]
+        self.assertEqual(科目联核(行,[余额]),2)
+        余额[1][0]='1002'
+        with self.assertRaises(ValueError):
+            科目联核(行,[余额])
+
+    def test_缺少关键金额不能当零(self):
+        from 原件核对 import 序时表
+        头='年 年 核算账簿名称 凭证号 分录号 摘要 科目编码 币种 借方 借方 贷方 贷方'.split()
+        列='月 日 核算账簿名称 凭证号 分录号 摘要 科目编码 币种 原币 本币 原币 本币'.split()
+        行=['11','1','甲','记-01','1','记账','1001','人民币','','','','']
+        总=['','','','','','总计','','','',0,'',0]
+        with self.assertRaises(ValueError):
+            序时表([[头,列,行,总]],('甲','2026-11','2026-11'))
+
+    def test_同码不同名停止(self):
+        from 账表导出 import 匹配账簿
+        with self.assertRaises(ValueError):
+            匹配账簿('01',[('01','甲'),('01','乙')])
+
+
+class 页面测试(unittest.TestCase):
+    def test_组合显示账簿与起止期(self):
+        from 账表导出 import 页面标识
+        实际=['01甲','2026-01--2026-03','本币']
+        self.assertEqual(页面标识(('甲','2026-01','2026-03'),'01',实际),实际[:2])
+        with self.assertRaises(ValueError):
+            页面标识(('甲','2026-01','2026-02'),'01',实际)
+
+    def test_没有自动把等待当成零条(self):
+        from 账表导出 import 等待结果
+        class 页面:
+            def 操作(self,步骤):
+                return {'pending':True}
+        with self.assertRaisesRegex(ValueError,'加载'):
+            等待结果(页面(),{},0)
+
+    def test_不接收其他表的下载(self):
+        from 账表导出 import 原件名称相符
+        self.assertTrue(原件名称相符('科目余额表','科目余额表 (1).xlsx'))
+        self.assertTrue(原件名称相符('凭证一览表','总账_凭证_一览表_cloud123.zip'))
+        self.assertFalse(原件名称相符('科目余额表','多主体科目余额表.xlsx'))
+        self.assertFalse(原件名称相符('序时账','三栏式明细账.xlsx'))
+
+class 自动导出测试(unittest.TestCase):
+    def test_十九张表及别名(self):
+        from 账表导出 import 核心, 展开表名, 自动表
+        self.assertEqual(len(set(核心) | set(自动表)),19)
+        self.assertEqual(展开表名(['现流表','财务报表','现流表明细','现金流量明细']),
+                         ['现金流量表','资产负债表','利润表','所有者权益变动表','现金流量明细查询'])
+        with self.assertRaises(ValueError):
+            展开表名(['合并报表数据查询'])
+
+    def test_单月表分月其余保留区间(self):
+        from 账表导出 import 分期
+        期间=('2025-12','2026-01')
+        for 表 in ['卡片台账','折旧计算明细表','利润表']:
+            self.assertEqual(list(分期(表,期间)),[(月,月) for 月 in 期间])
+        self.assertEqual(list(分期('现金流量明细查询',期间)),[期间])
+
+    def test_不能拿其他表或别的月份冒充(self):
+        from 专项导出 import 检查原件
+        表组=[[['利润表'],['编制单位：甲公司','2026年11月','单位：元']]]
+        for 表,月 in [('现金流量表','2026-11'),('利润表','2026-01')]:
+            with self.assertRaises(ValueError):
+                检查原件(表,表组,('甲公司',月,月),{})
+
+    def test_拒收不完整文件(self):
+        from 专项导出 import 接收
+        class 页面:
+            def 操作(self,步骤,**参数):
+                return {'data':'UEs='}
+        with self.assertRaisesRegex(ValueError,'长度'):
+            接收(页面(),{},dict(length=7,size=4))

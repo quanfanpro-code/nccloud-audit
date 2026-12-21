@@ -1,0 +1,18 @@
+# 本机开发和验收记录
+/docs/
+/work/
+/outputs/
+__pycache__/
+*.py[cod]
+node_modules/
+.env
+.env.*
+*.log
+*.xls
+*.xlsx
+*.xlsm
+*.csv
+*.zip
+*.har
+*.pem
+*.key
