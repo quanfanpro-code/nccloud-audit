@@ -154,7 +154,7 @@ def 序时表(表组, 范围):
             a = list(map(文,r))
             if not any(a) or a[0]=='【用友网络】':
                 continue
-            if {'核算账簿名称','凭证号','分录号','科目编码','摘要','币种'} <= set(a):
+            if {'核算账簿名称','凭证类别','凭证号','分录号','科目编码','摘要','币种'} <= set(a):
                 if '借方' in a and '贷方' in a:
                     头 = a
                     continue
@@ -176,9 +176,9 @@ def 序时表(表组, 范围):
                 raise ValueError('分录两侧均无本币金额')
             日期 = f"{范围[1][:4]}-{int(d['月']):02}-{int(d['日']):02}"
             月 = 日期检查(日期,范围)
-            if not d['凭证号'] or not d['分录号'].isdigit() or not d['科目编码']:
-                raise ValueError("凭证号、分录号或科目缺失")
-            行.append(((月,d['凭证号']),d['分录号'],d['科目编码'],借,贷))
+            if not d['凭证类别'] or not d['凭证号'] or not d['分录号'].isdigit() or not d['科目编码']:
+                raise ValueError("凭证类别、号码、分录号或科目缺失")
+            行.append(((月,d['凭证类别'],d['凭证号']),d['分录号'],d['科目编码'],借,贷))
         if 列 is None and any(any(map(文,r)) for r in 表):
             raise ValueError("序时账缺少分录列或本币表头")
     借,贷 = sum(x[3] for x in 行),sum(x[4] for x in 行)

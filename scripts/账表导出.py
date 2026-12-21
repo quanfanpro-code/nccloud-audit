@@ -124,7 +124,7 @@ class 任务页:
         return path, d['id']
 
 
-from 原件核对 import 核对口径, 专项核验, 余额范围, 余额表, 序时表, 核对序时账
+from 原件核对 import 核对口径, 专项核验, 余额范围, 余额表, 序时表, 核对序时账, 科目联核
 
 核心 = {'序时账':'序时账', '科目余额表':'科目余额表', '凭证一览表':'凭证查询'}
 专项 = {
@@ -284,11 +284,38 @@ def 展开表名(表名):
     return list(dict.fromkeys(清单))
 
 
+def 联核交付(结果):
+    def 表组(项):
+        路径 = Path(项['文件'][0])
+        return list(工作表(读取原件(路径.name,路径.read_bytes(),1)))
+
+    for 项 in 结果:
+        if 项['账表']!='序时账':
+            continue
+        try:
+            if '文件' not in 项:
+                raise ValueError('序时账原件未取得')
+            同批 = [x for x in 结果 if x.get('范围')==项.get('范围') and x.get('期间')==项.get('期间')]
+            凭证 = next((x for x in 同批 if x['账表']=='凭证一览表' and '文件' in x),None)
+            余额 = next((x for x in 同批 if x['账表']=='科目余额表' and '文件' in x),None)
+            if not 凭证 or not 余额:
+                raise ValueError('同批缺少可比的凭证一览表或科目余额表')
+            行 = 序时表(表组(项),项['范围'])
+            合计 = 凭证表(表组(凭证),项['范围'],凭证['凭证数'])
+            核对序时账(行,合计,len(行))
+            科目数 = 科目联核(行,表组(余额))
+            项['额外核对'] = {'状态':'通过','凭证数':len(合计),'分录数':len(行),'科目数':科目数}
+        except Exception as e:
+            项['额外核对'] = {'状态':'待核','说明':str(e)}
+    return 结果
+
+
 def 主程序():
     cli=argparse.ArgumentParser(description='按账套和期间下载 NC Cloud 系统原件。')
     cli.add_argument('--账套',required=True)
     cli.add_argument('--期间',required=True,help='YYYY-MM 或 YYYY-MM至YYYY-MM')
     cli.add_argument('--账表','--表名',nargs='+',required=True,help='、'.join([*核心,*自动表,'财务报表','现流表','现流表明细']))
+    cli.add_argument('--额外核对',action='store_true',help='同批联核序时账、凭证一览表和科目余额表')
     cli.add_argument('--科目',default='1002',help='三栏式和银行辅助账的科目编码，默认 1002')
     cli.add_argument('--子户',default='',help='辅助明细账的银行子户名称或唯一检索词')
     cli.add_argument('--输出目录',type=Path,default=Path.cwd()/'outputs')
@@ -302,6 +329,11 @@ def 主程序():
             raise ValueError('账套和科目不能为空')
         if any(t in 自动表 for t in 表名) and any(not 1<=int(p[-2:])<=12 for p in 期间):
             raise ValueError('专项表只支持正常会计月，不能替代调整期')
+        if a.额外核对:
+            if not {'序时账','凭证一览表','科目余额表'}<=set(表名):
+                raise ValueError('额外核对需同批选择序时账、凭证一览表和科目余额表')
+            if 期间[0][:4]!=期间[1][:4]:
+                raise ValueError('跨年的额外核对请由助手按年分别调用')
     except ValueError as e:
         cli.error(str(e))
     目录=a.输出目录.resolve()
@@ -323,8 +355,13 @@ def 主程序():
     结果=串行(((表,期) for 表 in 表名 for 期 in 分期(表,期间)),单项)
     for r in 结果:
         r['账表'],r['期间']=r['账表']
+    if a.额外核对:
+        联核交付(结果)
     print(json.dumps(结果,ensure_ascii=False,indent=2))
-    return 0 if all(r['状态'] in ('已取得且核对通过','系统明确无数据') for r in 结果) else 1
+    通过 = all(r['状态'] in ('已取得且核对通过','已取得且范围核对通过','系统明确无数据') for r in 结果)
+    if a.额外核对:
+        通过 = 通过 and all(r.get('额外核对',{}).get('状态')=='通过' for r in 结果 if r['账表']=='序时账')
+    return 0 if 通过 else 1
 
 
 if __name__=='__main__':

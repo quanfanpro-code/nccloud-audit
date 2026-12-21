@@ -80,7 +80,7 @@ async function 专项操作(req) {
     };
     const flag=async name=>{
       const x=text('label.u-checkbox',name).at(-1);
-      if(!x)return;
+      check(x,'未见必要筛选 '+name);
       if(!x.classList.contains('is-checked'))x.click();
       await delay(320);check(text('label.is-checked',name).length,name+'未生效')
     };

@@ -24,6 +24,10 @@ from 原件核对 import 安全名, 归档, 工作表, 读取原件
 
 def 分期(表, 期间):
     开始,结束=期间
+    if 表=='序时账':
+        for 年 in range(int(开始[:4]),int(结束[:4])+1):
+            yield max(开始,f'{年}-01'),min(结束,f'{年}-12')
+        return
     if 表 not in 单月表:
         yield 期间
         return
@@ -32,6 +36,19 @@ def 分期(表, 期间):
         yield 月,月
         年,数=map(int,月.split('-'))
         月=f'{年+数//12:04}-{数%12+1:02}'
+
+
+def 范围相符(内容, 单位, 开始, 结束, 科目=''):
+    if not any(单位 in x for x in 内容):
+        return False
+    for 期间 in dict.fromkeys((开始,结束)):
+        年,月 = 期间.split('-')
+        数 = int(月)
+        完整 = any(f'{年}-{月}' in x or f'{年}/{月}' in x or f'{年}年{数}月' in x for x in 内容)
+        分列 = 年 in 内容 and any(x in (f'{月}月',f'{数}月') for x in 内容)
+        if not 完整 and not 分列:
+            return False
+    return not 科目 or any(x==科目 or x.startswith((科目+'\\',科目+'/',科目+' ')) for x in 内容)
 
 
 def 检查原件(表, 表组, 范围, 条件):
@@ -54,14 +71,12 @@ def 检查原件(表, 表组, 范围, 条件):
     else:
         必须=set((现金表|明细表)[表].split())
         相符=any(必须<=行 for 行 in 头)
-        if 表=='现金流量查询':
-            相符=相符 and 单位 in 内容
+        科目=条件['subject'] if 表 in 明细表 else ''
+        相符=相符 and 范围相符(内容,单位,开始,结束,科目)
         if 表 in ('辅助余额表','科目辅助余额表'):
             相符=相符 and any(x.startswith(条件['subject']+'\\') for x in 内容)
         if 表=='辅助明细账':
             相符=相符 and 条件['account'] in 内容
-        if 表 in ('三栏式明细账','辅助明细账'):
-            相符=相符 and 开始[:4] in 内容
     if not 相符:
         raise ValueError('原件表头与指定账表、单位、期间或筛选条件不符')
 
@@ -126,4 +141,4 @@ def 专项取表(页, 表, 账套, 期间, 目录, 科目='1002', 子户=''):
     检查原件(表,list(工作表(文件)),范围,依据)
     位置=目录/安全名(范围[0])/安全名(范围名)/表
     路径=归档(位置,文件名,数据)
-    return {**结果,'状态':'已取得且核对通过','文件':[str(路径)],'摘要':hashlib.sha256(数据).hexdigest()}
+    return {**结果,'状态':'已取得且范围核对通过','文件':[str(路径)],'摘要':hashlib.sha256(数据).hexdigest()}
